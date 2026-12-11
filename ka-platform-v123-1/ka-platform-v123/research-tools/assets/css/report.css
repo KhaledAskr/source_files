@@ -1,0 +1,373 @@
+/* ============================================================
+   تقرير الأصالة بنمط Turnitin — Originality Report styles
+   جميع الخصائص منطقية (inline-start/end) لتعمل تلقائياً مع RTL/LTR
+   ============================================================ */
+
+.tr-report {
+    --tr-navy: #16304f;
+    --tr-navy2: #27577f;
+    --tr-line: #e4e9f0;
+    background: #fff;
+    border: 1px solid #d7dee8;
+    border-radius: 12px;
+    overflow: hidden;
+    font-size: 14px;
+    box-shadow: 0 1px 3px rgba(22, 48, 79, 0.06);
+}
+
+/* ── الترويسة ── */
+.tr-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px;
+    background: linear-gradient(135deg, var(--tr-navy), var(--tr-navy2));
+    color: #fff;
+}
+.tr-doc { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tr-doc svg { flex-shrink: 0; opacity: .92; }
+.tr-doc-name { font-weight: 700; font-size: 15px; word-break: break-all; line-height: 1.35; }
+.tr-doc-by { font-size: 12px; opacity: .85; margin-top: 2px; }
+.tr-title {
+    font-size: 11.5px;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    opacity: .92;
+    white-space: nowrap;
+    font-weight: 700;
+    border: 1px solid rgba(255, 255, 255, .35);
+    border-radius: 8px;
+    padding: 5px 12px;
+}
+
+/* ── بيانات الإرسال ── */
+.tr-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    background: #f7f9fc;
+    border-bottom: 1px solid var(--tr-line);
+}
+.tr-meta > div { padding: 10px 16px; border-inline-end: 1px solid var(--tr-line); min-width: 0; }
+.tr-meta > div:last-child { border-inline-end: none; }
+.tr-meta label {
+    display: block;
+    font-size: 10px;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: #5b6b80;
+    font-weight: 700;
+    margin-bottom: 3px;
+}
+.tr-meta b { font-size: 12.5px; color: #1f2d3d; font-weight: 600; word-break: break-all; }
+
+/* ── شريط خيارات الاستبعاد ── */
+.tr-filters {
+    padding: 8px 20px;
+    font-size: 12px;
+    color: #41526b;
+    background: #f2f6fa;
+    border-bottom: 1px solid var(--tr-line);
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+}
+.tr-filters b { font-weight: 800; }
+.tr-filters b.on { color: #0b7a3f; }
+.tr-filters b.off { color: #8a97a8; }
+
+/* ── تحذيرات (في الملف المستقل) ── */
+.tr-alert { padding: 10px 20px; font-size: 12.5px; line-height: 1.8; }
+.tr-alert-red { background: #fef2f2; border-bottom: 1px solid #fecaca; color: #991b1b; }
+.tr-alert-amber { background: #fffbeb; border-bottom: 1px solid #fde68a; color: #92400e; }
+.tr-alert-blue { background: #eff6ff; border-bottom: 1px solid #bfdbfe; color: #1e40af; }
+
+/* ── الجسم: عمودان ── */
+.tr-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
+@media (max-width: 900px) {
+    .tr-body { grid-template-columns: 1fr; }
+    .tr-side { order: -1; border-bottom: 1px solid var(--tr-line); }
+}
+
+/* (1) النص المفحوص */
+.tr-paper { padding: 16px 20px 22px; border-inline-end: 1px solid var(--tr-line); min-width: 0; }
+.tr-side { border-inline-end: none; }
+.tr-paper-title {
+    margin: 0 0 10px;
+    font-size: 11px;
+    letter-spacing: .1em;
+    font-weight: 800;
+    text-transform: uppercase;
+    color: #62738c;
+}
+.tr-text {
+    line-height: 2.15;
+    font-size: 14.5px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #22314a;
+    text-align: start;
+}
+.tr-chunk { color: inherit; }
+.tr-skip { color: #7c8aa0; background: repeating-linear-gradient(45deg, transparent, transparent 6px, rgba(124, 138, 160, .12) 6px, rgba(124, 138, 160, .12) 12px); border-radius: 3px; }
+
+/* ── 📊 عرض البلوكات: فقرات أصلية + جداول حقيقية بجداولها ──
+   (وضع استخراج DOCX المهيكل — الجداول تُعرض جداول لا نصاً متتالياً) */
+.tr-text.tr-blocks { white-space: normal; }
+.tr-p { margin: 0 0 11px; }
+.tr-table-wrap { overflow-x: auto; margin: 12px 0; }
+table.tr-table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 13px;
+    line-height: 1.8;
+    color: #22314a;
+    background: #fff;
+}
+.tr-table td {
+    border: 1px solid #b9c7d9;
+    padding: 6px 10px;
+    vertical-align: top;
+    text-align: start;
+    min-width: 2.4em;
+}
+.tr-table td.tr-td-m { background: var(--tr-c, #fff8c4); }
+.tr-table td.tr-td-neutral { background: #eceff3; }
+.tr-table td.tr-td-skip {
+    color: #7c8aa0;
+    background: repeating-linear-gradient(45deg, transparent, transparent 6px, rgba(124, 138, 160, .12) 6px, rgba(124, 138, 160, .12) 12px);
+}
+.tr-table .tr-flag { margin-inline-end: 4px; }
+
+/* التظليل الملون وأعلام الأرقام — قلب مظهر Turnitin */
+.tr-m {
+    background: var(--tr-c, #fff8c4);
+    color: inherit;
+    border-radius: 3px;
+    padding: 1px 0;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+}
+.tr-m-neutral { background: #eceff3; }
+.tr-flag {
+    display: inline-block;
+    min-width: 17px;
+    height: 17px;
+    line-height: 17px;
+    padding: 0 4px;
+    margin-inline-end: 4px;
+    border-radius: 4px;
+    background: #33455e;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 800;
+    text-align: center;
+    text-decoration: none;
+    vertical-align: 2px;
+}
+.tr-flag:hover { background: #0f2440; }
+
+/* (2) الشريط الجانبي */
+.tr-side { background: #fbfcfe; padding: 16px; }
+
+/* بطاقة المؤشر الكبير */
+.tr-index {
+    background: linear-gradient(135deg, var(--tr-navy), var(--tr-navy2));
+    color: #fff;
+    border-radius: 10px;
+    padding: 14px 12px 12px;
+    text-align: center;
+}
+.tr-idx-num { font-size: 40px; font-weight: 800; line-height: 1.05; letter-spacing: .01em; }
+.tr-idx-label { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; opacity: .88; font-weight: 700; margin-top: 4px; }
+.tr-idx-cls {
+    display: inline-block;
+    margin-top: 9px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 12px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, .18);
+}
+.tr-cls-no_plagiarism .tr-idx-cls { background: #16a34a; }
+.tr-cls-potential_plagiarism .tr-idx-cls { background: #d97706; }
+.tr-cls-extensive_plagiarism .tr-idx-cls { background: #dc2626; }
+
+/* بطاقات الفئات الثلاث */
+.tr-cats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.tr-cat {
+    background: #e9f0f8;
+    border: 1px solid #d3e0ee;
+    border-radius: 8px;
+    text-align: center;
+    padding: 9px 4px 7px;
+    min-width: 0;
+}
+.tr-cat b { display: block; font-size: 19px; color: var(--tr-navy); font-weight: 800; line-height: 1.1; }
+.tr-cat span {
+    display: block;
+    font-size: 8.5px;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: #4c617e;
+    font-weight: 700;
+    margin-top: 3px;
+    line-height: 1.5;
+}
+
+/* قائمة المصادر الأساسية */
+.tr-ps-head {
+    margin: 18px 2px 8px;
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+    color: #33455e;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+}
+.tr-list { list-style: none; margin: 0; padding: 0; }
+.tr-list li {
+    display: flex;
+    gap: 8px;
+    padding: 9px 4px;
+    border-bottom: 1px solid #e8edf4;
+    align-items: flex-start;
+    scroll-margin-top: 20px;
+}
+.tr-list li:hover { background: #f4f8fd; }
+.tr-num {
+    flex-shrink: 0;
+    width: 21px;
+    height: 21px;
+    border-radius: 5px;
+    background: var(--tr-c, #ccc);
+    color: #20304a;
+    font-size: 11px;
+    font-weight: 800;
+    text-align: center;
+    line-height: 21px;
+    text-decoration: none;
+    margin-top: 1px;
+}
+a.tr-num:hover { outline: 2px solid #33455e33; }
+.tr-pct { flex-shrink: 0; min-width: 30px; font-weight: 800; color: var(--tr-navy); font-size: 12.5px; padding-top: 3px; }
+.tr-desc { min-width: 0; font-size: 12px; color: #2c3e56; line-height: 1.7; }
+.tr-desc-link { color: #2563a8; text-decoration: none; }
+a.tr-desc-link:hover { text-decoration: underline; }
+.tr-type {
+    margin-top: 3px;
+    font-size: 10px;
+    color: #7a8fa5;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    font-weight: 600;
+}
+.tr-no-sources {
+    margin-top: 8px;
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    color: #166534;
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    line-height: 1.8;
+}
+
+/* ── التذييل ── */
+.tr-foot {
+    padding: 10px 20px;
+    background: #f2f6fa;
+    border-top: 1px solid var(--tr-line);
+    font-size: 11.5px;
+    color: #4c617e;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    line-height: 1.8;
+}
+.tr-foot-src { word-break: break-word; min-width: 0; }
+
+/* ── ملاحظات أسفل التذييل: التقليص التلقائي + شفافية عدم التخزين ── */
+.tr-note {
+    padding: 8px 20px;
+    background: #fbfcfe;
+    border-top: 1px dashed var(--tr-line, #d3e0ee);
+    font-size: 10.8px;
+    color: #5b6b84;
+    line-height: 1.9;
+}
+.tr-note b { color: #35507a; }
+.tr-note-privacy { color: #64748b; }
+
+.tr-empty { color: #98a5b8; }
+
+/* ── صفحة التقرير الكامل المستقلة (view) ── */
+@page { size: A4; margin: 12mm 10mm; }
+
+.tr-printbar {
+    max-width: 1060px;
+    margin: 0 auto 14px;
+    background: #16304f;
+    color: #fff;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 13px;
+    line-height: 1.8;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.tr-printbar button {
+    border: none;
+    border-radius: 8px;
+    background: #fff;
+    color: #16304f;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 8px 16px;
+    cursor: pointer;
+    font-family: inherit;
+    flex-shrink: 0;
+}
+.tr-printbar button:hover { background: #e8eef7; }
+
+/* ── الطباعة ── */
+@media print {
+    /* شريط الأدوات لا يُطبع */
+    .no-print { display: none !important; }
+
+    /* صفحة التقرير المستقلة: خلفية بيضاء وهوامش كاملة */
+    body { background: #fff !important; padding: 0 !important; margin: 0 !important; }
+    .tr-page { max-width: 100% !important; }
+
+    .tr-report { box-shadow: none; border-radius: 0; }
+    .tr-body { grid-template-columns: minmax(0, 1fr) 300px; }
+    .tr-list li { break-inside: avoid; page-break-inside: avoid; }
+    .tr-m, .tr-cat, .tr-index, .tr-num, .tr-skip, .tr-printbar,
+    .tr-table td.tr-td-m, .tr-table td.tr-td-neutral, .tr-table td.tr-td-skip {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+    .tr-flag { display: none; }
+    a.tr-num, a.tr-desc-link { text-decoration: none; }
+    .tr-paper { border-inline-end: none; }
+
+    /* الجداول تُطبع بألوانها؛ التنقل بين الصفوف مسموح دون قطع صف */
+    table.tr-table { page-break-inside: auto; }
+    .tr-table tr { page-break-inside: avoid; }
+
+    /* طباعة لوحة التحكم = تقرير الأصالة فقط (إخفاء بقية الواجهة) */
+    body.dashboard-body { background: #fff; }
+    body.dashboard-body .navbar,
+    body.dashboard-body .plan-banner,
+    body.dashboard-body .check-form-card,
+    body.dashboard-body .results-actions,
+    body.dashboard-body .alert,
+    body.dashboard-body .quota-error-cta { display: none !important; }
+    body.dashboard-body .container { max-width: 100%; padding: 0; margin: 0; }
+    body.dashboard-body .results-section .section-title { display: none; }
+}

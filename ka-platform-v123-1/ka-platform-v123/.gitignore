@@ -1,0 +1,48 @@
+# ============================================================
+# ka-portal — .gitignore
+# ============================================================
+
+# الاعتماديات
+node_modules/
+
+# مخرجات البناء
+platform/client/dist/
+
+# ملفات البيئة المحلية (أسرار SMTP ومفاتيح)
+.env
+platform/server/.env
+research-tools/.env
+
+# قواعد بيانات محلية — النشر الجديد يبدأ نظيفاً ويعالج التهيئة تلقائياً
+*.db
+*.db-journal
+*.sqlite
+
+# بيانات تشغيلية تُحفظ على قرص Render (وليست جزءاً من الكود)
+research-tools/data/owner-sync.json
+research-tools/data/bridge-secret.txt
+research-tools/data/settings.json
+research-tools/data/usage.json
+research-tools/data/resets.json
+research-tools/data/cloud-sync.json
+research-tools/data/state-sync.json
+research-tools/data/mailbox/
+research-tools/data/sessions/
+
+# ⚠️ حساب المستخدمين + هاشات كلمات المرور — لا يُرفع أبداً
+research-tools/data/users.json
+platform/server/data/
+platform/server/uploads/
+
+# نسخة ترحيل مؤقتة (تحتوي هاشات كلمات المرور — لا تُرفع أبداً)
+platform/server/scripts/migration-data.json
+
+# ملفات الرفع المؤقتة
+research-tools/uploads/*
+!research-tools/uploads/.gitkeep
+
+# سجلات وملفات نظام
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

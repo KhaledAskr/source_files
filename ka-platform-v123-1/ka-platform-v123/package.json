@@ -1,0 +1,7 @@
+{
+  "name": "ka-platform-deploy",
+  "private": true,
+  "version": "4.6.1",
+  "description": "Deployment root — api/index.js (Vercel serverless) is intentionally ESM",
+  "type": "module"
+}

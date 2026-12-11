@@ -1,0 +1,12 @@
+data/*.db
+data/users.json
+uploads/cache/*
+uploads/*
+!uploads/.gitkeep
+downloads/*
+!downloads/.gitkeep
+vendor/
+.env
+*.log
+.DS_Store
+Thumbs.db

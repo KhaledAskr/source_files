@@ -1,0 +1,1423 @@
+// Knowledge Academy — Backend v4.0 (Production)
+// يعمل مع ثلاث خلايا قواعد بيانات عبر DATABASE_URL (انظر دليل_النشر_على_Render.txt):
+//   1) SQLite محلياً:        DATABASE_URL="file:./dev.db"
+//   2) Neon (Postgres مجاني): DATABASE_URL="postgresql://…?sslmode=require"  ← استخدم schema.postgres.prisma
+//   3) Turso (libSQL مجاني):  DATABASE_URL="libsql://…db.turso.io" + TURSO_AUTH_TOKEN=…
+//
+// ملاحظة النشر: على Render يختار deploy/entrypoint.sh المخطط تلقائياً
+// (schema.postgres.prisma لـ postgres:// و schema.prisma لـ file:/libsql://).
+
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  TEACHER
+  STUDENT
+}
+
+// Permissions granted to ADMIN accounts by the OWNER.
+// Stored as a JSON array of strings on User.permissions.
+// Possible values:
+//   - manage_teachers
+//   - manage_students
+//   - manage_courses
+//   - manage_live
+//   - manage_payments
+//   - view_payments
+//   - manage_settings
+//   - view_reports
+// OWNER has all permissions implicitly; this field is only used for ADMIN.
+
+enum Level {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  email        String   @unique
+  // v122.5 — رقم هاتف الطالب (مطلوب للطلاب عند التسجيل؛ Nullable لصفوف الأدمن/المعلم السابقة)
+  phone        String?
+  // v123 — الرقم القومي للطالب (14 رقمًا؛ إجباري افتراضيًا للطلاب، يتحكم به المالك)
+  nationalId   String?  @unique
+  passwordHash String
+  // v123 — إبطال جلسات التجديد: يُضمَّن في رمز التجديد، وبزيادته تُبطل كل رموز التجديد السابقة
+  refreshTokenVersion Int @default(0)
+  role         Role     @default(STUDENT)
+  // v107 — كود الطالب الفريد (YY+MM+تسلسل) يُولّد تلقائيًا عند التسجيل
+  studentCode  String?  @unique
+  // v108 — نسبة الأدمن من المدفوعات (يضبطها بنفسه، مستقلة عن نسبة المنصة)
+  adminSharePercent Float? @default(0)
+  // v108.3 — هل سمح المالك لهذا الأدمن بإعداد بوّابات الدفع الخاصة به (تشكبوكس لكل أدمن)
+  canManageGateways Boolean @default(false)
+  // v121.2 — هل يرى هذا الأدمن شاشة «مالياتي»؟ (المالك يتحكم في ظهورها/إخفائها لكل أدمن)
+  canViewFinance Boolean @default(true)
+
+  // Multi-tenant hierarchy:
+  //   - OWNER: ownerId is null (top-level). Owners are created via /api/setup (first run) or by another OWNER.
+  //   - ADMIN: ownerId points to the OWNER who created this admin.
+  //   - TEACHER/STUDENT: createdByAdminId points to the ADMIN who created them (their scope).
+  ownerId           String?
+  createdByAdminId  String?
+
+  // For ADMIN only: JSON-stringified array of permission strings (see comment above).
+  // For OWNER/TEACHER/STUDENT this is null.
+  permissions        String?
+
+  // v80 — كلمة المرور الافتراضية المؤقتة (الرست الجماعي بفترة صلاحية):
+  //   mustChangePassword       — يجبر الطالب على تغيير كلمته إجبارياً عند الدخول
+  //                              (بوابة غير قابلة للتجاوز في العميل).
+  //   defaultPasswordExpiresAt — سقف صلاحية الكلمة الافتراضية؛ بعد انتهائه
+  //                              يُرفض الدخول بها حتى تعيّن الإدارة كلمة جديدة.
+  // تُضبطان معاً من POST /api/users/bulk-password عند تمرير validityDays،
+  // وتُمسحان معاً عند أي تغيير ناجح لكلمة المرور (PATCH /auth/password
+  // أو استعادة برابط البريد).
+  mustChangePassword       Boolean   @default(false)
+  defaultPasswordExpiresAt DateTime?
+
+  // v86 — سلة المحذوفات (حذف ناعم بدل الحذف النهائي):
+  //   deletedAt            — وقت النقل إلى السلة (null = حساب حي)؛ المحذوف
+  //                          يختفي من كل الشاشات ويُمنع من الدخول، وكل بياناته
+  //                          (تسجيلات/تقدم/محاولات/درجات) تبقى في القاعدة سليمة
+  //                          قابلة للاستعادة خلال فترة السلة.
+  //   trashSnapshotFileId  — معرف ملف لقطة Google Drive (نقطة أرشفة 3): تُرفع
+  //                          لقطة JSON كاملة لبيانات الطالب على Drive قبل الحذف
+  //                          النهائي، فتبقى نسخة خارج القاعدة قابلة للتنزيل.
+  //   trashSnapshotAt      — وقت رفع تلك اللقطة.
+  // ملاحظة: username/email فريدان على مستوى القاعدة كله — الحساب في السلة
+  // ما زال يحتكر اسمه وبريده حتى تُفرَّغ السلة أو يُستعاد (تعمد يمنع التعارض).
+  deletedAt                DateTime?
+  trashSnapshotFileId      String?
+  trashSnapshotAt          DateTime?
+
+  // Bilingual profile fields
+  nameAr       String
+  nameEn       String?
+  subjectAr    String?
+  subjectEn    String?
+  bioAr        String?
+  bioEn        String?
+  color        String   @default("#0891B2")
+  avatar       String?
+
+  joinDate     DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  coursesTaught   Course[]     @relation("TeacherCourses")
+  coursesEnrolled Enrollment[]
+  reviews         Review[]
+  liveSessions    LiveSession[]
+  liveMessages    LiveMessage[]
+  liveAttendance  LiveAttendance[]
+  payments        Payment[]
+  testsAuthored   Test[]       @relation("TeacherTests")
+  testAttempts    TestAttempt[] @relation("StudentAttempts")
+  // v52 — المنح المستلمة كطالب (محاولات إضافية فوق الحد العام)
+  attemptGrants   AttemptGrant[] @relation("StudentAttemptGrants")
+  questionBank    QuestionBank[] @relation("TeacherQuestionBank")
+  certificates    Certificate[]  @relation("StudentCertificates")
+  taughtCourses      CourseTeacher[]  @relation("TaughtCourses")
+  uploadedMaterials  CourseMaterial[] @relation("UploadedMaterials")
+  // v23 — درجات الطالب في كشوف النتائج (أنشطة المقرر)
+  grades             GradeEntry[]     @relation("StudentGrades")
+  // v61 — أكواد الوصول الفردية الممنوحة لهذا الطالب
+  accessCodes        AccessCode[]     @relation("StudentAccessCodes")
+  // v108 — محفظة وقيود وطلبات صرف الأدمن
+  adminWallet         AdminWallet?       @relation("AdminWallet")
+  adminLedger         AdminLedgerEntry[] @relation("AdminLedger")
+  adminPayoutRequests AdminPayoutRequest[] @relation("AdminPayoutRequests")
+  // v106 — علاقات المحرك المالي للمدرس
+  wallet            TeacherWallet?            @relation("TeacherWallet")
+  payoutAccounts    TeacherPayoutAccount[]    @relation("TeacherPayoutAccounts")
+  ledgerEntries     TeacherLedgerEntry[]      @relation("TeacherLedger")
+  // v122.1 — العلاقات العكسية لقواعد العمولة وبنود الدفعات
+  commissionRules   CommissionRule[]          @relation("CommissionRuleTeacher")
+  payoutItems       PayoutItem[]              @relation("PayoutItems")
+
+  // Self-relations for hierarchy
+  owner            User?    @relation("OwnerAdmins", fields: [ownerId], references: [id], onDelete: SetNull)
+  ownedAdmins      User[]   @relation("OwnerAdmins")
+  creator          User?    @relation("AdminCreatedUsers", fields: [createdByAdminId], references: [id], onDelete: SetNull)
+  createdUsers     User[]   @relation("AdminCreatedUsers")
+
+  @@index([role])
+  @@index([deletedAt])
+  @@index([ownerId])
+  @@index([createdByAdminId])
+}
+
+model Course {
+  id            String   @id @default(cuid())
+  titleAr       String
+  titleEn       String?
+  descAr        String
+  descEn        String?
+  shortDescAr   String?
+  shortDescEn   String?
+  image         String?
+  level         Level    @default(BEGINNER)
+  durationAr    String?
+  durationEn    String?
+  priceAr       String   @default("مجاني")
+  priceEn       String   @default("Free")
+  // Numeric price for paid courses (in smallest currency unit, e.g. cents/piasters)
+  price         Float    @default(0)
+  currency      String   @default("EGP")
+  isFree        Boolean  @default(true)
+  isPublished   Boolean  @default(true)
+  rating        Float    @default(4.5)
+  // v94 — قفل محتوى Drive بنسخ محمية (تشكبوكس من مدير محتوى المقرر):
+  // المواد الرابطية (Drive/PDF مباشر) تُسلَّم للطالب كنسخة محمية عبر بروكسي
+  // الخادم داخل عارض المنصة — بلا رابط خام وبلا تحميل ونسخ لا للطاقم فقط
+  protectContent  Boolean  @default(false)
+
+  // v99 — أرشيف المقررات (طلب المالك: «أرشيف للمدرسين والطلبة والأدمن
+  // والمقررات يتم تخزينهم جميعاً على الدرايف ويمكن استرجاع أي منها مخصصاً
+  // عن طريق تشكبوكس»): حذف ناعم بنفس قواعد سلة الحسابات v86 —
+  //   deletedAt            — وقت النقل إلى الأرشيف (null = مقرر حي)؛ المحذوف
+  //                          يختفي من كل قوائم المقررات والكاتالوج ويُمنع من
+  //                          التسجيل الجديد، وكل علاقاته تبقى سليمة قابلة
+  //                          للاستعادة فردياً أو جماعياً خلال 30 يوماً.
+  //   trashSnapshotFileId  — معرف ملف لقطة Google Drive الكاملة للمقرر
+  //                          (دروس + مواد + اختبارات + بنوك + تسجيلات + أعمدة
+  //                          درجات + أكواد) في مجلد «مقررات-محذوفة».
+  //   trashSnapshotAt      — وقت رفع تلك اللقطة.
+  deletedAt            DateTime?
+  trashSnapshotFileId  String?
+  trashSnapshotAt      DateTime?
+
+  teacherId     String
+  teacher       User     @relation("TeacherCourses", fields: [teacherId], references: [id], onDelete: Cascade)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  lessons       Lesson[]
+  enrollments   Enrollment[]
+  reviews       Review[]
+  liveSessions  LiveSession[]
+  payments      Payment[]
+  tests         Test[]
+  // تدريس تعاوني: معلمون مشاركون إلى جانب المعلم الأساسي (teacherId)
+  teachers      CourseTeacher[] @relation("CourseTeachers")
+  materials     CourseMaterial[] @relation("CourseMaterials")
+  // v23 — كشف الدرجات: أعمدة أنشطة التقييم لكل مقرر
+  gradeColumns  GradeColumn[]   @relation("GradeColumns")
+  // v61 — أكواد الوصول الفردية لهذا المقرر المدفوع
+  accessCodes   AccessCode[]    @relation("CourseAccessCodes")
+  // v122.1 — قواعد العمولة التفصيلية المرتبطة بهذا المقرر (علاقة عكسية)
+  commissionRules CommissionRule[] @relation("CommissionRuleCourse")
+  // v35 — مصدر بنك الأسئلة الخارجي (رابط Drive/رابط مباشر/ملف على التخزين السحابي)
+  // v37 — لم يعد هناك نسخة مخزنة من أسئلة البنك في القاعدة إطلاقاً؛ البنك = الملف الخارجي
+  // v92 — أكثر من بنك أسئلة لنفس المقرر (قائمة بنوك بدل بنك واحد)
+  bankSources   CourseBankSource[]  @relation("CourseBankSource")
+  // v92 — أسئلة محذوفة من بنوك المقرر (حجب بالمعرّف المستقر — الملف الخارجي لا يُمس)
+  bankQuestionFlags CourseBankQuestionFlag[] @relation("CourseBankQuestionFlag")
+
+  @@index([teacherId])
+  @@index([level])
+  @@index([isFree])
+  @@index([deletedAt]) // v99 — أرشيف المقررات
+}
+
+model Lesson {
+  id          String   @id @default(cuid())
+  courseId    String
+  course      Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  titleAr     String
+  titleEn     String?
+  contentAr   String?
+  contentEn   String?
+  videoUrl    String?
+  duration    Int      @default(0)  // in minutes
+  order       Int      @default(0)
+  // v33 — الشابتر الذي يغطيه هذا الدرس (يطابق عمود category في بنك المقرر)
+  // أساس «الاختيار التلقائي» لأسئلة اختبارات الدرس من البنك
+  chapter     String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  progress    LessonProgress[]
+  materials   CourseMaterial[] @relation("LessonMaterials")
+  // b19 — اختبارات المقرر المربوطة بهذا الدرس (تظهر كعناصر في مشغّل المقرر)
+  quizzes     Test[] @relation("LessonQuizzes")
+
+  @@index([courseId])
+  @@index([order])
+}
+
+model Enrollment {
+  id          String    @id @default(cuid())
+  studentId   String
+  student     User      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  courseId    String
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  progress    Float     @default(0)  // 0-100 percent
+  enrolledAt  DateTime  @default(now())
+  completedAt DateTime?
+  //   v87 — الإزالة الناعمة من المقرر: removedAt != null = مُزال من المقرر
+  //   (مزامنة قائمة الإكسل أو إزالة يدوية) — الصف كله يبقى: تقدم الدروس
+  //   والمواد والاختبارات مرتبط به (Cascade) فلولا الإزالة الناعمة
+  //   لحُذف كل أنشطة الطالب في المقرر — والإزالة تُلغي الوصول والظهور
+  //   في كل القوائم، وإعادة التسجيل (يدوياً/كود/دفع/استيراد) تُعيد تفعيل
+  //   نفس الصف فيعود التقدم كما كان دون أي فقد.
+  removedAt   DateTime?
+
+  lessonProgress LessonProgress[]
+  // b18 — تقدم الطالب على مستوى العنصر (المادة) بأسلوب مشغّل المقررات
+  materialProgress MaterialProgress[]
+  // b19 — إتمام اختبارات الدروس (عناصر المشغّل من نوع اختبار)
+  quizProgress     QuizProgress[]
+
+  @@unique([studentId, courseId])
+  @@index([studentId])
+  @@index([courseId])
+  @@index([removedAt])
+}
+
+model LessonProgress {
+  id           String   @id @default(cuid())
+  enrollmentId String
+  enrollment   Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  lessonId     String
+  lesson       Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  completed    Boolean  @default(false)
+  completedAt  DateTime?
+
+  @@unique([enrollmentId, lessonId])
+  @@index([lessonId])
+}
+
+model Review {
+  id         String   @id @default(cuid())
+  courseId   String
+  course     Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  studentId  String
+  student    User     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  rating     Int      // 1-5
+  commentAr  String?
+  commentEn  String?
+  createdAt  DateTime @default(now())
+
+  @@unique([courseId, studentId])
+  @@index([courseId])
+}
+
+model Settings {
+  id              String   @id @default("singleton")
+  platformNameAr  String   @default("منصة أكاديمية المعرفة التعليمية")
+  platformNameEn  String   @default("Knowledge Academy EduPlatform")
+  // Agora configuration (App ID + optional App Certificate for token generation)
+  agoraAppId      String?
+  agoraAppCert    String?
+  // Default currency for payments
+  defaultCurrency String   @default("EGP")
+  // v27 — رابط بوابة الخدمات البحثية (صفحة الهبوط المستقلة + أزرار الدخول)
+  servicesUrl     String?
+  // v123 — حقول التسجيل الإجبارية/الاختيارية (JSON: {phone:true, nationalId:true})
+  // يتحكم بها المالك/الأدمن من لوحة الإعدادات؛ يقرأها auth.js عند التسجيل
+  registrationFields String?
+  updatedAt       DateTime @updatedAt
+}
+
+// ---- حالة بوابة الخدمات (Portal State Raft) ----
+// نسخ احتياطية من ملفات البوابة البحثية (PHP) داخل قاعدة البيانات، حتى تعمل
+// الخطة المجانية على Render (نظام ملفات مؤقت يُمسح مع كل إقلاع بارد) دون فقدان:
+//   users_json     ← research-tools/data/users.json   (حسابات البوابة + المالك الموحد)
+//   settings_json  ← research-tools/data/settings.json (إعدادات لوحة المالك)
+//   resets_json    ← research-tools/data/resets.json   (توكنات استرجاع كلمة المرور)
+//   bridge_secret  ← research-tools/data/bridge-secret.txt (سر توقيع SSO)
+// تُستعاد الملفات عند كل إقلاع (raft-cli) وتُحدَّث النسخ في القاعدة عند كل
+// تغيير من البوابة عبر POST /api/internal/portal-state (موقّع HMAC بسر الجسر).
+model PortalState {
+  id        String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+// ---- Live Streaming ----
+model LiveSession {
+  id            String   @id @default(cuid())
+  courseId      String
+  course        Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  teacherId     String
+  teacher       User     @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  titleAr       String
+  titleEn       String?
+  descriptionAr String?
+  descriptionEn String?
+
+  scheduledAt   DateTime
+  duration      Int      @default(60)  // in minutes
+
+  // scheduled | live | ended | cancelled
+  status        String   @default("scheduled")
+
+  // Agora channel name (unique per session). Auto-generated.
+  agoraChannel  String   @unique
+  // Token is generated on-the-fly via /api/live/:id/token — not stored.
+
+  // v30 — بث عبر منصة خارجية مجانية بدل Agora (أو بجانبها):
+  //   joinUrl  رابط الانضمام (Zoom / Teams / YouTube / Google Meet ...)
+  //   platform اسم المنصة المكتشف تلقائياً من الرابط (zoom|teams|youtube|meet|facebook|other)
+  // null معنى أنهما جلسة داخلية (Agora) كما في النسخ السابقة — ترقية آمنة بلا كسر
+  joinUrl       String?
+  platform      String?
+
+  recordingUrl  String?
+  startedAt     DateTime?
+  endedAt       DateTime?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  messages      LiveMessage[]
+  attendance    LiveAttendance[]
+
+  @@index([courseId])
+  @@index([teacherId])
+  @@index([status])
+  @@index([scheduledAt])
+}
+
+model LiveMessage {
+  id          String   @id @default(cuid())
+  sessionId   String
+  session     LiveSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message     String
+  createdAt   DateTime @default(now())
+
+  @@index([sessionId])
+  @@index([userId])
+}
+
+model LiveAttendance {
+  id          String     @id @default(cuid())
+  sessionId   String
+  session     LiveSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt    DateTime?
+  leftAt      DateTime?
+  durationSec Int        @default(0)
+
+  @@unique([sessionId, userId])
+  @@index([sessionId])
+}
+
+// ---- Payments (multi-tenant: each admin has own gateways, owner gets commission) ----
+model Payment {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courseId      String
+  course        Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  // Which admin's gateway processed this payment (null for owner's own courses / legacy).
+  adminId       String?
+  amount        Float
+  currency      String   @default("EGP")
+  // stripe | paymob
+  gateway       String
+  // pending | completed | failed | refunded
+  status        String   @default("pending")
+  transactionId String?
+  metadata      String?  // JSON string for gateway-specific data
+
+  // ---- Revenue split (snapshot at time of payment) ----
+  // Snapshot of the commission rate applied (percentage 0-100, or fixed amount if type=fixed).
+  commissionType     String?  // 'percentage' | 'fixed'
+  commissionRate     Float    @default(0)
+  // Money split (in same currency as `amount`).
+  ownerShare    Float    @default(0)   // amount owed to platform owner
+  adminShare    Float    @default(0)   // amount owed to admin
+  // Settlement tracking (for gateways that don't auto-split, e.g. Paymob).
+  // pending | settled | cancelled
+  settlementStatus String @default("pending")
+  settledAt     DateTime?
+  // v106 — صافي المدرس المقفل عند اكتمال الدفع + حارس التكرار لترحيل القيد
+  teacherShare     Float    @default(0)
+  ledgerPostedAt   DateTime?
+  // v108 — حصة الأدمن الحقيقية (snapshot) + حارس ترحيل قيد الأدمن
+  adminCommission      Float    @default(0)
+  adminLedgerPostedAt  DateTime?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@index([courseId])
+  @@index([status])
+  @@index([gateway])
+  @@index([adminId])
+  @@index([settlementStatus])
+}
+
+model PaymentGateway {
+  id            String   @id @default(cuid())
+  // stripe | paymob
+  name          String
+  displayName   String
+  isEnabled     Boolean  @default(false)
+  isSandbox     Boolean  @default(true)
+
+  // Multi-tenant: each ADMIN has their own gateway config.
+  // null = owner's own gateway (used for owner's courses or as fallback).
+  // ADMIN id = this admin's gateway.
+  adminId       String?
+
+  // Encrypted API keys (stored as-is in dev; should be encrypted in prod)
+  apiKey        String?
+  secretKey     String?
+  webhookSecret String?
+  // Extra config as JSON string (e.g. Paymob integration IDs, Stripe Connect account ID)
+  config        String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // One config per (admin, gateway name). Note: in SQLite, null adminId must be handled
+  // manually since unique constraints don't enforce nulls well — app layer ensures uniqueness.
+  @@unique([adminId, name])
+  @@index([adminId])
+}
+
+// ---- Owner's commission settings (singleton row) ----
+model CommissionSettings {
+  id              String   @id @default("singleton")
+  // 'percentage' = commissionValue is a % of payment amount (0-100)
+  // 'fixed'      = commissionValue is a flat amount in the payment currency
+  type            String   @default("percentage")
+  value           Float    @default(0)
+  // Optional minimum commission floor (only used when type=percentage)
+  minCommission   Float    @default(0)
+  // Optional maximum commission cap (only used when type=percentage); 0 = no cap
+  maxCommission   Float    @default(0)
+  updatedAt       DateTime @updatedAt
+}
+
+// ---- Tests / Exams / Electronic Grading ----
+model Test {
+  id            String   @id @default(cuid())
+  courseId      String
+  course        Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  teacherId     String
+  teacher       User     @relation("TeacherTests", fields: [teacherId], references: [id], onDelete: Cascade)
+
+  titleAr       String
+  titleEn       String?
+  descAr        String?
+  descEn        String?
+
+  // Duration in minutes (0 = no time limit)
+  durationMin   Int      @default(60)
+  // Pass mark as percentage (0-100)
+  passingScore  Float    @default(50)
+  // Number of attempts allowed per student (0 = unlimited)
+  attemptsLimit Int      @default(1)
+  // Show correct answers to student after submission?
+  showAnswers   Boolean  @default(false)
+  // Schedule (null = always available until isPublished=false)
+  startTime     DateTime?
+  endTime       DateTime?
+
+  // draft | published | closed
+  status        String   @default("draft")
+
+  // ---- Anti-cheat settings ----
+  // Force fullscreen mode while taking the test
+  forceFullscreen   Boolean @default(false)
+  // Block copy/paste/cut/right-click/selection while taking the test
+  blockCopyPaste    Boolean @default(true)
+  // Detect when student leaves the tab (visibilitychange) and warn / auto-submit
+  detectTabSwitch   Boolean @default(true)
+  // v94 — قفل أسئلة الاختبار من الفتح في تبويب جديد (تشكبوكس من منشئ الاختبار):
+  // حظر فتح الروابط في تبويب جديد + قفل الاختبار على تبويب واحد فقط
+  // (تبويب ثانٍ يفتح نفس الاختبار يحصل على شاشة حجب بلا أداء)
+  lockNewTab        Boolean @default(false)
+  // Maximum allowed tab-switches before auto-submit (0 = no auto-submit, just warn)
+  maxTabSwitches    Int     @default(3)
+
+  // ---- Certificate settings ----
+  // Auto-issue a PDF certificate to passing students?
+  autoCertificate   Boolean @default(false)
+  // Title for the issued certificate (e.g. "Certificate of Completion")
+  certificateTitleAr String?
+  certificateTitleEn String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // ---- b19 — وضع «اختبار الدرس» (يظهر كعنصر في مشغّل المقرر) ----
+  // null = اختبار مقرر عادي (شاشة الاختبارات). بوجوده يُدرج الاختبار
+  // في شريط المناهج تحت الدرس، وإجتيازه يُدخل في شلال إتمام الدرس.
+  lessonId      String?
+  lesson        Lesson?  @relation("LessonQuizzes", fields: [lessonId], references: [id], onDelete: SetNull)
+  // عدد الأسئلة المعروضة للطالب من مجموعة الأسئلة (0 = كل الأسئلة) —
+  // اختيار عشوائي مختلف لكل محاولة يمنع حفظ الترتيب بين الزملاء
+  questionCount    Int     @default(0)
+  // خلط ترتيب الأسئلة لكل محاولة
+  shuffleQuestions Boolean @default(false)
+  // خلط ترتيب الخيارات لكل محاولة (لأسئلة الاختيار فقط)
+  shuffleAnswers   Boolean @default(false)
+  // b24 — نسبة الصعوبة المستهدفة للاختبار (1-100): عند تحديدها يسحب النظام
+  // الأسئلة عشوائياً من البنك بدرجات صعوبة متنوعة بحيث يكون متوسط صعوبة
+  // المجموعة المختارة ≈ النسبة المئوية (المستوى 1..5 ← النسبة = المستوى/5 × 100).
+  // null = بلا توجيه صعوبة (اختيار عشوائي متساوٍ كما هو).
+  difficultyPercent Int?
+
+  // ---- v34 — السحب التلقائي عند فتح الاختبار للطالب (بنك المقرر) ----
+  // bankDraw = true → لا تُثبَّت أسئلة الاختبار عند إنشائه؛ بل عند فتح كل طالب
+  // للاختبار (POST /tests/:id/start) يسحب له البرنامج أسئلة جديدة من بنك
+  // المقرر (ملف البنك الخارجي — v37) حسب الشابتير المخزنة في bankChapters (JSON
+  // array) وبعدد bankCount (0/‏null = كل أسئلة الشابتير) وبتوجيه
+  // difficultyPercent إن وُجد — والمسحوبة تُنسخ لصفوف Question بعمود
+  // bankQuestionId (لمنع التكرار) فتبقى المحاولات/الإجابات/التصحيح كما هي.
+  // fallback: إن فارغ البنك وقت الفتح تُستخدم الأسئلة المرفقة بالاختبار كالمعتاد.
+  bankDraw     Boolean @default(false)
+  bankChapters String?
+  bankCount    Int?
+
+  // ---- v35 — ملف نتائج الاختبار على التخزين السحابي (خارج Vercel) ----
+  // بعد كل تسليم يُعاد توليد ملف Excel بنتائج الاختبار ورفعه على Cloudinary
+  // (raw) برابط ثابت — لتوفير مساحة قاعدة البيانات وسهولة المشاركة.
+  resultsUrl   String?   // رابط ملف النتائج (Cloudinary raw)
+  resultsAt    DateTime? // آخر تحديث للملف
+  resultsCount Int?      // عدد المحاولات المدرجة في آخر توليد
+
+  questions     Question[]
+  attempts      TestAttempt[]
+  certificates  Certificate[]
+  // v52 — منح محاولات إضافية لطلاب بعينهم (فوق attemptsLimit)
+  grants        AttemptGrant[]
+  // b19 — سجلات إتمام/اجتياز الاختبار لكل طالب مسجل
+  quizProgress  QuizProgress[]
+  // v56 — عمود كشف الدرجات التلقائي المرتبط بهذا الاختبار (إن وُجد)
+  gradeColumns  GradeColumn[] @relation("GradeColumnTest")
+
+  @@index([courseId])
+  @@index([lessonId])
+  @@index([teacherId])
+  @@index([status])
+}
+
+// b19 — إتمام/اجتياز اختبار درس لكل طالب (نمط MaterialProgress):
+// يُنشأ عند اجتياز الاختبار (تصحيح تلقائي كامل أو بعد التصحيح اليدوي)،
+// ويُستخدم في شلال إتمام الدرس: الدرس لا يكتمل إلا باجتياز كل اختباراته
+// المنشورة، ويغذي دائرة الإتمام في شريط المناهج
+model QuizProgress {
+  id            String      @id @default(cuid())
+  enrollmentId  String
+  enrollment    Enrollment  @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  testId        String
+  test          Test        @relation(fields: [testId], references: [id], onDelete: Cascade)
+  completed     Boolean     @default(true)
+  completedAt   DateTime?
+
+  @@unique([enrollmentId, testId])
+  @@index([testId])
+}
+
+// ---- Shared Question Bank ----
+// A teacher's reusable library of questions, not tied to any specific test.
+// Questions can be imported into a Test from here (copy-on-import, no live link).
+model QuestionBank {
+  id            String   @id @default(cuid())
+  teacherId     String
+  teacher       User     @relation("TeacherQuestionBank", fields: [teacherId], references: [id], onDelete: Cascade)
+
+  // Optional category/tag for organizing questions within the bank
+  category      String?
+  // Optional difficulty level for filtering
+  difficulty    String?
+
+  type          String   @default("single_choice")
+  textAr        String
+  textEn        String?
+  hintAr        String?
+  hintEn        String?
+
+  points        Float    @default(1)
+
+  // Same shape as Question.options / Question.correctAnswer
+  options       String?
+  correctAnswer String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([teacherId])
+  @@index([category])
+}
+
+// v35 — مصدر بنك الأسئلة الخارجي لكل مقرر (سجل واحد كحد أقصى):
+// المعلم يربط ملف بنك الأسئلة من Google Drive (أو أي رابط مباشر) أو يرفع الملف
+// فيُخزَّن على Cloudinary — والمنصة تجلب الملف وتحلّله وتتعامل معه مباشرة
+// (مع كاش ذكي بالذاكرة) «بدون» تخزين أسئلة البنك في قاعدة البيانات —
+// توفير للمساحة وسرعة أعلى. الأسئلة نفسها لا تُخزَّن هنا؛ فقط بيانات وصفية.
+model CourseBankSource {
+  id            String   @id @default(cuid())
+  // v92 — courseId لم يعد فريداً وحده: كل مقرر يملك قائمة بنوك (مفتاح لكل بنك)
+  courseId      String
+  course        Course   @relation("CourseBankSource", fields: [courseId], references: [id], onDelete: Cascade)
+  // v92 — مفتاح البنك داخل المقرر: البنك الأول (المهاجر من v91) = 'main'، والجديد = مفتاح مولّد
+  key           String   @default("main")
+  // v92 — اسم عرض اختياري للبنك (يظهر في شاشة بنك الأسئلة لكل الأدوار)
+  name          String?
+
+  // drive | url | file — نوع المصدر: رابط Drive أو رابط مباشر أو ملف مرفوع سحابياً
+  kind          String   @default("drive")
+  // الرابط كما أدخله المعلم (مشاركة Drive مثلاً)
+  originalUrl   String?
+  // رابط التنزيل المباشر المستخدم فعلياً في الجلب
+  fileUrl       String
+  fileName      String?
+
+  // ملخص الملف المُحلَّل (يُحدَّث مع كل ربط/تحديث)
+  questionCount Int      @default(0)
+  chapters      String?  // JSON [{chapter, count}] للعرض السريع
+  status        String   @default("ready") // ready | error
+  lastError     String?
+  version       Int      @default(1)
+
+
+  // v93 — صلاحيات ظهور البنك للطالب (تشكبوكسات يضبطها المعلم/الأدمن/المالك
+  // من شاشة بنك الأسئلة): الظهور بمدة (أيام/ساعات) والنسخ والتحميل
+  studentVisible Boolean  @default(false) // ظاهر للطالب؟
+  allowCopy      Boolean  @default(false) // السماح للطالب بنسخ نص الأسئلة
+  allowDownload  Boolean  @default(false) // السماح للطالب بفتح/تحميل ملف البنك
+  visibleUntil   DateTime?               // ينتهي الظهور بعد مدة (يوم/ساعة) — null = غير ظاهر
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([courseId, key])
+  @@index([courseId])
+}
+
+// v92 — حجب أسئلة بنك المقرر المحذوفة من داخل المنصة:
+// البنك ملف خارجي على Drive/التخزين السحابي لا يمكن للمنصة تعديله، لذا
+// «حذف سؤال» يسجّل معرّفه المستقر (x+hash من محتواه) هنا فيُخفى من كل
+// مسارات المنصة (شاشة البنك/المعاينة/السحب للاختبارات/السحب عند فتح الطالب)
+// بينما يبقى الملف الأصلي كما هو. الاستعادة تحذف السجل فيعود السؤال.
+model CourseBankQuestionFlag {
+  id          String   @id @default(cuid())
+  courseId    String
+  course      Course   @relation("CourseBankQuestionFlag", fields: [courseId], references: [id], onDelete: Cascade)
+  // مفتاح البنك داخل المقرر (نفس مفتاح CourseBankSource)
+  key         String   @default("main")
+  // المعرّف المستقر للسؤال (stableRowId من محتوى السؤال)
+  questionId  String
+  // من حذفه (اختياري — توثيقاً)
+  deletedById String?
+  createdAt   DateTime @default(now())
+
+  @@unique([courseId, key, questionId])
+  @@index([courseId])
+}
+
+// Question types:
+//   - single_choice   : MCQ with one correct answer (auto-graded)
+//   - multiple_choice : MCQ with multiple correct answers (auto-graded)
+//   - true_false      : True/False (auto-graded)
+//   - short_answer    : Short text answer (manually graded, OR auto-match if exact)
+//   - essay           : Long text answer (manually graded only)
+model Question {
+  id            String   @id @default(cuid())
+  testId        String
+  test          Test     @relation(fields: [testId], references: [id], onDelete: Cascade)
+
+  type          String   @default("single_choice")
+  // Bilingual question text
+  textAr        String
+  textEn        String?
+  // Optional bilingual hint/explanation
+  hintAr        String?
+  hintEn        String?
+
+  points        Float    @default(1)
+  order         Int      @default(0)
+
+  // For single_choice / multiple_choice / true_false:
+  //   JSON array of options: [{ "ar": "خيار", "en": "Option" }]
+  //   Empty for short_answer / essay.
+  // b19 — matching: JSON { left: [{ar,en}], right: [{ar,en}] }
+  //   right[i] هو التطابق الصحيح لـ left[i] (المستعرض يخلط عمود اليمين للعرض)
+  options       String?
+  // b19 — صورة السؤال (أسئلة الرسم): رسم/مخطط بدون بيانات يضع الطالب
+  // البيانات عليه. Data URL صغير (يُصغَّر في المتصفح قبل الرفع ≤ ~400KB)
+  imageUrl      String?
+  // b24 — مستوى صعوبة السؤال (نص حر من القالب: 1..5 / beginner..advanced /
+  // سهل..صعب جداً) — أساس محرك «نسبة صعوبة الاختبار»
+  difficulty    String?
+  // v34 — معرف سؤال بنك المقرر المصدر إن كان السؤال منسوخاً بسحب تلقائي عند
+  // فتح الاختبار — يمنع تكرار نسخ نفس سؤال البنك على نفس الاختبار
+  bankQuestionId String?
+  // For single_choice / true_false: JSON string of the correct option index (e.g. "2")
+  // For multiple_choice: JSON array of correct indexes (e.g. "[0,2]")
+  // For short_answer: JSON array of acceptable answers (case-insensitive): "[\"cairo\",\"Cairo\"]"
+  // For essay: null
+  correctAnswer String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  answers       Answer[]
+
+  @@index([testId])
+  @@index([order])
+}
+
+// One attempt = one student taking a test once.
+model TestAttempt {
+  id            String    @id @default(cuid())
+  testId        String
+  test          Test      @relation(fields: [testId], references: [id], onDelete: Cascade)
+  studentId     String
+  student       User      @relation("StudentAttempts", fields: [studentId], references: [id], onDelete: Cascade)
+
+  // in_progress | submitted | graded
+  status        String    @default("in_progress")
+  startedAt     DateTime  @default(now())
+  submittedAt   DateTime?
+  gradedAt      DateTime?
+  gradedBy      String?  // teacher id
+
+  // Computed scores
+  score         Float    @default(0)  // total points earned
+  maxScore      Float    @default(0)  // total possible points
+  percentage    Float    @default(0)  // score / maxScore * 100
+  passed        Boolean  @default(false)
+
+  // Optional teacher feedback (bilingual)
+  feedbackAr    String?
+  feedbackEn    String?
+
+  // ---- Anti-cheat telemetry (collected client-side during the attempt) ----
+  // Number of times the student left the tab (visibilitychange hidden)
+  tabSwitchCount   Int     @default(0)
+  // Number of copy/paste/cut/right-click attempts blocked
+  copyBlockedCount Int     @default(0)
+  // Number of times fullscreen was exited (if forceFullscreen)
+  fullscreenExitCount Int  @default(0)
+  // JSON array of cheating-related events for forensics:
+  // [{ type: 'tab_switch' | 'copy_blocked' | 'fullscreen_exit' | 'window_blur', ts: ISO-string }]
+  cheatingEvents   String?
+  // Whether the attempt was auto-submitted due to anti-cheat trigger
+  autoSubmitted    Boolean @default(false)
+
+  // b19 — ترتيب أسئلة هذه المحاولة (اختيار عشوائي/خلط): JSON array بمعرفات
+  // الأسئلة المعروضة بترتيب عرضها — يثبّت نفس الترتيب عند استئناف المحاولة
+  questionOrder String?
+  // b19 — خرائط خلط الخيارات لكل سؤال: JSON { questionId: [perm] } حيث
+  // displayed[i] = original[perm[i]] — العميل يرسل فهرس الخيار الأصلي
+  optionOrders  String?
+
+  // v74 — مرونة الانقطاع: زمن القطع المعوَّض (ثوانٍ) الذي رُدّ للطالب —
+  // كل انقطاع شبكة/خادم بين نبضين يُعوَّض فلا يأكل من وقت الطالب (انظر tests.js)
+  extraTimeSec Int      @default(0)
+  // v74 — آخر نبض حضور للمحاولة (حفظ تلقائي/مزامنة) — الفجوة عنه تحدد زمن القطع
+  lastSeenAt   DateTime?
+
+  // v46 — أرشفة الاختبارات على Google Drive (انظر schema.postgres.prisma)
+  archiveFileId   String?
+  answersArchived Boolean  @default(false)
+  archivedAt      DateTime?
+
+  answers       Answer[]
+
+  @@index([testId])
+  @@index([studentId])
+  @@index([status])
+}
+
+// One Answer = one student's response to one Question.
+model Answer {
+  id              String   @id @default(cuid())
+  attemptId       String
+  attempt         TestAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  questionId      String
+  question        Question   @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  // JSON-encoded student's response:
+  //   For single_choice / true_false: number (option index)
+  //   For multiple_choice: number[] (option indexes)
+  //   For short_answer / essay: string
+  response        String?
+
+  // v29 — ملف إجابة الطالب للسؤال المقالي: الطالب قد يكتب الإجابة نصاً،
+  // أو يرفع ملفاً (PDF/Word/صورة/أرشيف...)، أو الاثنين معاً.
+  // fileUrl = رابط الملف (Cloudinary أو /uploads/ محلياً) — fileName = الاسم الأصلي للعرض والتنزيل
+  fileUrl         String?
+  fileName        String?
+
+  // Auto-graded for objective questions, set by teacher for subjective
+  isCorrect       Boolean?
+  pointsAwarded   Float    @default(0)
+  // Teacher's per-question comment
+  teacherComment  String?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId])
+  @@index([questionId])
+}
+
+// ---- Certificates ----
+// Auto-issued to a student when they pass a test (if test.autoCertificate = true).
+// One certificate per (test, student) — best attempt wins.
+model Certificate {
+  id            String   @id @default(cuid())
+  testId        String
+  test          Test     @relation(fields: [testId], references: [id], onDelete: Cascade)
+  studentId     String
+  student       User     @relation("StudentCertificates", fields: [studentId], references: [id], onDelete: Cascade)
+  attemptId     String   // which attempt triggered the certificate
+
+  // Snapshot of the score at issuance time
+  score         Float
+  maxScore      Float
+  percentage    Float
+
+  // Public verification code (so the PDF can be verified online via /api/certificates/verify/:code)
+  verifyCode    String   @unique
+
+  issuedAt      DateTime @default(now())
+
+  @@unique([testId, studentId])
+  @@index([studentId])
+  @@index([testId])
+  @@index([verifyCode])
+}
+
+// ---- تدريس تعاوني (تعدد المعلمين للمقرر الواحد) ----
+// المعلم الأساسي يبقى Course.teacherId (توافق كامل مع المدفوعات والإحصاءات)،
+// ويعمل هذا الجدول كقائمة المعلمين المشاركين إضافةً إليه.
+model CourseTeacher {
+  id         String   @id @default(cuid())
+  courseId   String
+  course     Course   @relation("CourseTeachers", fields: [courseId], references: [id], onDelete: Cascade)
+  teacherId  String
+  teacher    User     @relation("TaughtCourses", fields: [teacherId], references: [id], onDelete: Cascade)
+  assignedAt DateTime @default(now())
+
+  @@unique([courseId, teacherId])
+  @@index([teacherId])
+}
+
+// ---- مواد المقرر العلمية (PDF / صور / عروض / فيديو / صوت / أرشيف) ----
+// يرفعها الطاقم (المعلم الأساسي أو المشارك، الأدمن بنطاقه، المالك)،
+// وتظهر للطلاب المسجلين مع إمكانية منع/السماح بالتحميل لكل مادة.
+model CourseMaterial {
+  id           String   @id @default(cuid())
+  courseId     String
+  course       Course   @relation("CourseMaterials", fields: [courseId], references: [id], onDelete: Cascade)
+  // اختياري: ربط المادة بدرس محدد (SetNull عند حذف الدرس = تصبح مادة عامة)
+  // v4.6: يُحفظ فيه أول درس من lessonIds للتوافق مع النسخ السابقة والفلترة السريعة
+  lessonId     String?
+  lesson       Lesson?  @relation("LessonMaterials", fields: [lessonId], references: [id], onDelete: SetNull)
+  // v4.6 — الربط بعدة دروس: JSON array من معرفات الدروس ["id1","id2"]
+  // المادة تظهر تحت كل درس تغطيه. [] = مادة غير مرتبطة (يتيمة/قديمة)
+  lessonIds    String?
+  uploadedById String?
+  uploadedBy   User?    @relation("UploadedMaterials", fields: [uploadedById], references: [id], onDelete: SetNull)
+  // v4.6 — محتوى الملف مضمّن في قاعدة البيانات (رفع بلا Cloudinary على Vercel)
+  blob         CourseMaterialBlob? @relation("MaterialBlob")
+
+  // b9 — اختيارية عمداً (انظر schema.postgres.prisma): صفوف قديمة بـ NULL
+  // كانت تجمد prisma db push في كل نشر. الكود يملؤها دائماً عند الإنشاء.
+  titleAr      String?
+  titleEn      String?
+  descAr       String?
+  descEn       String?
+  // رابط سحابي (https) أو مسار محلي (/uploads/...) أو db:inline
+  url          String?
+  fileName     String?
+  mimeType     String?
+  size         Int      @default(0)
+  // pdf | doc | spreadsheet | slides | video | audio | image | other
+  category     String   @default("other")
+  // pending | approved — المواد الجديدة تُعتمد فوراً (approved)
+  status       String   @default("approved")
+  reviewNote   String?
+  // إغلاق/فتح التحميل لهذه المادة (العرض/المعاينة متاحان دائماً)
+  canDownload  Boolean  @default(true)
+  // b16 — استثناءات الغلق: JSON array بمعرفات طلاب ما زال لهم حق التحميل
+  // رغم canDownload=false. null = بلا استثناءات (الغلق يشمل كل الطلبة).
+  // Nullable عمداً (درس b9): الصفوف القديمة NULL ولا تجمد prisma db push.
+  downloadAllowList String?
+  order        Int      @default(0)
+  // b14 — ترجمة الفيديو العربية (WebVTT نص خام، اختيارية). Nullable عمداً
+  // (درس b9): الصفوف القديمة NULL ولا يجمد prisma db push. تُبث عبر
+  // GET /materials/:id/subtitle بـ text/vtt ويقرأها <track> في المشغل.
+  subtitleText String?
+  // b18 — سجلات إتمام المادة لكل طالب مسجل (عناصر المشغّل)
+  materialProgress MaterialProgress[]
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([courseId])
+  @@index([lessonId])
+}
+
+// v4.6 — محتوى المادة المضمّن (base64) للملفات الصغيرة
+// يتيح الرفع على Vercel بدون Cloudinary: الملف ≤ INLINE_MATERIAL_MAX_MB
+// يُخزن هنا ويُبث عبر /file و /download من قاعدة البيانات مباشرة.
+// جدول منفصل حتى لا تُسحب البيانات الضخمة في استعلامات القوائم أبداً.
+// b18 — إتمام المادة لكل طالب (عنصر المشغّل):
+// كل مادة يعلّمها الطالب مكتملاً على حدة، والدرس يكتمل تلقائياً
+// باكتمال كل عناصره (شلال خادمي في POST /enrollments/materials/:id/progress)
+// يتبع نمط LessonProgress نفسه (enrollmentId + unique مزدوج)
+model MaterialProgress {
+  id           String         @id @default(cuid())
+  enrollmentId String
+  enrollment   Enrollment     @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  materialId   String
+  material     CourseMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  completed    Boolean        @default(true)
+  completedAt  DateTime?
+
+  @@unique([enrollmentId, materialId])
+  @@index([materialId])
+}
+
+model CourseMaterialBlob {
+  materialId String         @id
+  material   CourseMaterial @relation("MaterialBlob", fields: [materialId], references: [id], onDelete: Cascade)
+  // base64 خام (بدون بادئة data:) — 3MB ملف ≈ 4MB نص
+  data       String
+  createdAt  DateTime       @default(now())
+}
+
+// ---- v23 — كشف الدرجات (سجل نتائج الطلاب في المقرر) ----
+// عمود درجات = نشاط تقييم (أعمال السنة، الميد ترم، العملي، اختبارات دورية،
+// أنشطة أخرى…)، لكل مقرر كشفه الخاص. تنشأ مجموعة افتراضية تلقائياً عند أول
+// فتح للكشف من طاقم المقرر، ويمكن للمعلم إضافة أي نشاط وتسميته وتعديل درجته
+// النهائية أو حذفه (يُحذف معه كل درجات الطلاب فيه). درجة الطالب في GradeEntry.
+model GradeColumn {
+  id        String   @id @default(cuid())
+  courseId  String
+  course    Course   @relation("GradeColumns", fields: [courseId], references: [id], onDelete: Cascade)
+  name      String
+  maxScore  Float    @default(100)
+  order     Int      @default(0)
+  // v56 — عمود اختبار درس التلقائي: testId يربط العمود باختبار مقترن بدرس
+  // (lessonId على Test) — يُنشأ تلقائياً عند أول فتح للكشف، وتُملأ خلاياه
+  // تلقائياً من أفضل محاولة لكل طالب (النسبة × الدرجة النهائية للعمود ÷ 100)
+  // بلا إدخال يدوي، ولا يُحذف يدوياً (يُحذف تلقائياً مع حذف اختباره Cascade).
+  // auto=false ← عمود يدوي عادي كما في v23 (كل السلوك القديم محفوظ).
+  testId    String?
+  test      Test?    @relation("GradeColumnTest", fields: [testId], references: [id], onDelete: Cascade)
+  auto      Boolean  @default(false)
+  // v56 — checkbox «يُحتسب في المجموع النهائي»: false = العمود يظهر في الكشف
+  // لكن مجموعه/درجته النهائية لا يدخلان في المجموع الكلي ولا في النسبة/التقدير.
+  // الافتراضي true للأعمدة اليدوية (السلوك القديم)، وfalse لأعمدة اختبارات
+  // الدروس التلقائية حتى يفعّلها المعلم بنفسه عمداً (لا تتغير كشوفات قائمة
+  // فجأة بعد الترقية).
+  includeInTotal Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  entries   GradeEntry[]
+
+  @@index([courseId])
+  @@index([testId])
+}
+
+// v23 — درجة الطالب في نشاط واحد (upsert بمعرف مزدوج: عمود × طالب).
+// score Nullable عمداً: فارغة = لم تُسجل بعد ولا تدخل في مجموع الطالب
+// (درس b9: الأعمدة/الصفوف القابلة للفراغ لا تجمد prisma db push عند النشر).
+model GradeEntry {
+  id        String      @id @default(cuid())
+  columnId  String
+  column    GradeColumn @relation(fields: [columnId], references: [id], onDelete: Cascade)
+  studentId String
+  student   User        @relation("StudentGrades", fields: [studentId], references: [id], onDelete: Cascade)
+  score     Float?
+  note      String?
+  updatedAt DateTime  @updatedAt
+
+  @@unique([columnId, studentId])
+  @@index([studentId])
+}
+
+// v52 — منح محاولات إضافية: صف لكل منحة (+N محاولة لطالب محدد في اختبار محدد).
+// السقف الفعلي للطالب = Test.attemptsLimit + مجموع extraAttempts لمنحه —
+// والحال 0 = غير محدود كما هو (تُهمل المنح عملياً حينئذ).
+model AttemptGrant {
+  id            String   @id @default(cuid())
+  testId        String
+  test          Test     @relation(fields: [testId], references: [id], onDelete: Cascade)
+  studentId     String
+  student       User     @relation("StudentAttemptGrants", fields: [studentId], references: [id], onDelete: Cascade)
+  // عدد المحاولات الإضافية الممنوحة فوق الحد العام (1..50)
+  extraAttempts Int      @default(1)
+  // سبب اختياري يظهر للطاقم فقط (لا يُرسل للطالب)
+  reason        String?
+  // مَن حَـنَح (معرف مستخدم — نمط gradedBy نفسه)
+  grantedBy     String?
+  createdAt     DateTime @default(now())
+
+  @@index([testId])
+  @@index([studentId])
+}
+
+// ============================================================
+// v61 — أكواد الوصول الفردية للمقررات المدفوعة
+// ============================================================
+// الأدمن يولّد لكل طالب كوداً فردياً لمقرر مدفوع، بمدة صلاحية بعدد أيام
+// يضبطه الأدمن (أسبوع/شهر/أكثر). الطالب يستبدل الكود مرة واحدة فيُفعَّل
+// (activatedAt) وتُحسب نهاية الصلاحية (expiresAt = لحظة التنشيط + عدد
+// الأيام). بعد انتهائها يُقفل محتوى المقرر المدفوع حتى يُفعّل كوداً
+// جديداً (تمديد). الكود كود فردي: مرتبط بطالب ومقرر بعينهما — لا يستخدمه
+// غيره. إلغاؤه من الأدمن (revokedAt) يوقفه فوراً حتى لو كان سارياً.
+model AccessCode {
+  id           String    @id @default(cuid())
+  code         String    @unique
+  studentId    String
+  student      User      @relation("StudentAccessCodes", fields: [studentId], references: [id], onDelete: Cascade)
+  // v65 — null = كود «لجميع المقررات» (يفتح كل المقررات المدفوعة الحالية والمستقبلية)
+  courseId     String?
+  course       Course?   @relation("CourseAccessCodes", fields: [courseId], references: [id], onDelete: Cascade)
+  // مدة الصلاحية بالأيام بعد التنشيط (1..3650) — يضبطها الأدمن عند التوليد
+  durationDays Int       @default(30)
+  note         String?
+  // مَن ولّد الكود (معرف مستخدم)
+  createdBy    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  // التنشيط: أول استبدال من الطالب — قبل التنشيط الكود خام (unused)
+  activatedAt  DateTime?
+  // نهاية الصلاحية المحسوبة عند التنشيط (null = لم يُفعّل بعد)
+  expiresAt    DateTime?
+  // إيقاف يدوي من الأدمن — يوقف الكود الساري فوراً
+  revokedAt    DateTime?
+  // v106 — توليد آلي بعد الدفع + طبقة التسليم
+  autoGenerated    Boolean   @default(false)
+  sourcePaymentId  String?
+  deliveryChannel  String?
+  deliveredAt      DateTime?
+  // v111 — نوع الكود: 'access' (OTP يستبدل يدويًا) | 'payment' (كود دفع يُفعّل تلقائيًا)
+  kind             String?  @default("access")
+
+  @@index([studentId])
+  @@index([courseId])
+}
+
+// ============================================================
+// v106 — المحرك المالي للمدرسين + تفعيل ما بعد الدفع (إضافات المخطط)
+// كلها جداول جديدة أو أعمدة اختيارية بقيم افتراضية — لا تتجمد prisma db push.
+// ============================================================
+
+model TeacherWallet {
+  id               String   @id @default(cuid())
+  teacherId        String   @unique
+  teacher          User     @relation("TeacherWallet", fields: [teacherId], references: [id], onDelete: Cascade)
+  availableBalance Float    @default(0)
+  pendingBalance   Float    @default(0)
+  totalEarned      Float    @default(0)
+  totalPaidOut     Float    @default(0)
+  currency         String   @default("EGP")
+  updatedAt        DateTime @updatedAt
+
+  @@index([teacherId])
+}
+
+model TeacherPayoutAccount {
+  id            String   @id @default(cuid())
+  teacherId     String
+  teacher       User     @relation("TeacherPayoutAccounts", fields: [teacherId], references: [id], onDelete: Cascade)
+  channel       String   // MOBILE_WALLET | BANK_CARD | INSTANT_BANK | EGYPT_POST
+  provider      String?
+  accountNumber String
+  bankCode      String?
+  holderName    String
+  nationalId    String?
+  isDefault     Boolean  @default(false)
+  isVerified    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([teacherId])
+  @@index([channel])
+}
+
+model TeacherLedgerEntry {
+  id            String    @id @default(cuid())
+  teacherId     String
+  teacher       User      @relation("TeacherLedger", fields: [teacherId], references: [id], onDelete: Cascade)
+  type          String    // SALE_CREDIT | REFUND_DEBIT | PAYOUT_DEBIT | PAYOUT_REVERSAL | ADJUSTMENT
+  amount        Float
+  balanceAfter  Float     @default(0)
+  paymentId     String?
+  payoutItemId  String?
+  availableAt   DateTime?
+  createdById   String?
+  createdAt     DateTime  @default(now())
+
+  @@index([teacherId])
+  @@index([type])
+  @@index([paymentId])
+  @@index([availableAt])
+}
+
+model PayoutBatch {
+  id            String   @id @default(cuid())
+  batchNumber   String   @unique
+  status        String   @default("DRAFT")
+  totalAmount   Float    @default(0)
+  itemCount     Int      @default(0)
+  mode          String   @default("MANUAL")
+  approvedById  String?
+  approvedAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  items         PayoutItem[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model PayoutItem {
+  id            String      @id @default(cuid())
+  batchId       String
+  batch         PayoutBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  teacherId     String
+  // v122.1 — علاقة المدرس (كانت مطلوبة في كود الدفعات include teacher وغير معرّفة
+  // في المخطط — نفس علة CommissionRule التي أفقدت شاشة العمولة)
+  teacher       User        @relation("PayoutItems", fields: [teacherId], references: [id], onDelete: Cascade)
+  accountId     String?
+  amount        Float
+  fees          Float       @default(0)
+  feeBearer     String      @default("PLATFORM")
+  channel       String?
+  status        String      @default("PENDING")
+  providerRef   String?
+  failureReason String?
+  ledgerEntryId String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([batchId])
+  @@index([teacherId])
+  @@index([status])
+}
+
+model CommissionRule {
+  id            String   @id @default(cuid())
+  scope         String   // COURSE | TEACHER | ALL (v122.4 — ALL = قاعدة عامة لكل المقررات؛ String بلا قيد DB فلا ترحيل)
+  courseId      String?
+  teacherId     String?
+  // v122.1 — علاقتا المقرر والمدرس: الكود يستعلم بهما (include course/teacher
+  // في GET /finance/commission-rules من v114) لكنهما لم تُعرّفا في المخطط
+  // قط — كانت شاشة العمولة تنهار قبلهما (courses is not defined) فلم يظهر
+  // النقص إلا بعد إصلاح الواجهة. علاقة اختيارية لأن العمود قابل للفراغ.
+  course        Course?  @relation("CommissionRuleCourse", fields: [courseId], references: [id], onDelete: Cascade)
+  teacher       User?    @relation("CommissionRuleTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
+  type          String   @default("percentage")
+  value         Float    @default(0)
+  minCommission Float    @default(0)
+  maxCommission Float    @default(0)
+  enabled       Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([scope])
+  @@index([courseId])
+  @@index([teacherId])
+}
+
+model PayoutSettings {
+  id                      String   @id @default("singleton")
+  minPayoutAmount         Float    @default(500)
+  clearanceDays           Int      @default(7)
+  scheduleCron            String   @default("0 6 * * 1")
+  autoMode                Boolean  @default(false)
+  feeBearer               String   @default("PLATFORM")
+  autoAccessCodeOnPayment Boolean  @default(true)
+  accessCodeDurationDays  Int      @default(365)
+  deliveryChannel         String   @default("EMAIL")
+  // v112 — المحفظة كوسيلة دفع مستقلة (دفع مباشر بدون منصة دفع: لا Paymob ولا Stripe).
+  // تفعّل/تعطّل وحدها كأي بوابة. عند اختيارها يدفع الطالب تحويلًا لمحفظة المالك/الأدمن
+  // ثم يُؤكَّد الدفع يدويًا (POST /payments/:id/confirm-wallet) فيُفعَّل المقرر آليًا.
+  walletEnabled           Boolean  @default(true)
+  // v112 — بيانات محفظة الاستقبال (يعرضها الطالب كوجهة التحويل المباشر):
+  //   walletPayeeNumber — رقم المحفظة (مثل 01012345678)
+  //   walletPayeeName   — الاسم المسجَّل على المحفظة
+  //   walletProvider    — الموفِّد (فودافون كاش / اتصالات كاش / أورانج / WE …)
+  walletPayeeNumber       String?
+  walletPayeeName         String?
+  walletProvider          String?
+  // v111 — تقييد الدفع بالمحفظة فقط (سياسة عامة يتحكم بها المالك/الأدمن):
+  // إخفاء البطاقة/Paymob/Stripe وإظهار المحفظة المباشرة وحدها. يتطلّب walletEnabled=true.
+  walletOnly              Boolean  @default(true)
+  // v111 — كود الدفع: توليد + إرسال عند بدء الدفع
+  paymentCodeEnabled      Boolean  @default(true)
+  // v111 — تفعيل تلقائي للمقرر عند تأكيد الدفع (بدل الاستبدال اليدوي للكود)
+  paymentCodeAutoActivate Boolean  @default(true)
+  // v115 — رسوم التحويل لكل قناة (JSON نصي توافقًا مع sqlite):
+  //   { "MOBILE_WALLET": {"type":"fixed|percentage","value":5}, "BANK_CARD": {...}, ... }
+  // تُحسب عند بناء دفعة الصرف وتُخصم من نصيب المدرس إن كان feeBearer=TEACHER.
+  payoutFees              String?
+  // v122 — جسر الرسائل: أنماط محلّلات المحافظ (JSON فوق الأنماط المدمجة):
+  //   { "vodafone": { "label":"فودافون كاش", "accept":"...", "amount":"...", "ref":"...", "sender":"..." }, ... }
+  // تعديل الأنماط من شاشة «جسر الرسائل» بلا تحديث APK (التطبيق غبي والخادم ذكي).
+  smsParsers              String?
+  // v122 — مرسلو المحافظ المسموح استقبال رسائلهم (JSON مصفوفة تُضاف للمدمجة).
+  smsSenderFilter         String?
+  updatedAt               DateTime @updatedAt
+}
+
+// v108 — محفظة الأدمن وقيوده وطلبات صرفه (نسبته من المدفوعات مستقلة عن نسبة المنصة)
+model AdminWallet {
+  id               String   @id @default(cuid())
+  adminId          String   @unique
+  admin            User     @relation("AdminWallet", fields: [adminId], references: [id], onDelete: Cascade)
+  availableBalance Float    @default(0)
+  pendingBalance   Float    @default(0)
+  totalEarned      Float    @default(0)
+  totalPaidOut     Float    @default(0)
+  currency         String   @default("EGP")
+  updatedAt        DateTime @updatedAt
+
+  @@index([adminId])
+}
+
+model AdminLedgerEntry {
+  id              String    @id @default(cuid())
+  adminId         String
+  admin           User      @relation("AdminLedger", fields: [adminId], references: [id], onDelete: Cascade)
+  type            String    // ADMIN_SALE_CREDIT | PAYOUT_DEBIT | PAYOUT_REVERSAL | ADJUSTMENT
+  amount          Float
+  balanceAfter    Float     @default(0)
+  paymentId       String?
+  payoutRequestId String?
+  availableAt     DateTime?
+  createdById     String?
+  reason          String?
+  createdAt       DateTime  @default(now())
+
+  @@index([adminId])
+  @@index([type])
+  @@index([paymentId])
+}
+
+model AdminPayoutRequest {
+  id            String   @id @default(cuid())
+  adminId       String
+  admin         User     @relation("AdminPayoutRequests", fields: [adminId], references: [id], onDelete: Cascade)
+  amount        Float
+  status        String   @default("pending") // pending | approved | rejected | paid
+  channel       String?
+  accountRef    String?
+  note          String?
+  handledById   String?
+  handledAt     DateTime?
+  ledgerEntryId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([adminId])
+  @@index([status])
+}
+
+// ============================================================
+// v122 — جسر الرسائل (SMS Bridge) — الدرجة 2.5 من أتمتة المحفظة
+// «التطبيق غبي والخادم ذكي»: الهاتف يرسل الخام المفلتر، والمطابقة
+// والتفعيل هنا. جداول جديدة فقط — لا تتجمد prisma db push.
+// ============================================================
+
+// جهاز أندرويد مقترن (هاتف المالك) — يستقبل رسائل المحافظ ويعيد إرسالها
+model SmsDevice {
+  id          String    @id @default(cuid())
+  label       String    @default("جهاز المالك")
+  // SHA-256 للتوكن طويل الأمد — التوكن نفسه لا يُخزَّن أبداً
+  tokenHash   String    @unique
+  lastSeenAt  DateTime?
+  batteryPct  Int?
+  appVersion  String?
+  createdAt   DateTime  @default(now())
+  revokedAt   DateTime?
+  messages    SmsMessage[]
+
+  @@index([revokedAt])
+}
+
+// رمز اقتران لمرة واحدة (6 أرقام / 15 دقيقة) — يعرضه المالك QR في التطبيق
+model SmsPairing {
+  id        String   @id @default(cuid())
+  code      String
+  label     String   @default("جهاز المالك")
+  expiresAt DateTime
+  claimedAt DateTime?
+  revokedAt DateTime?
+  deviceId  String?
+  createdAt DateTime @default(now())
+
+  @@index([code])
+  @@index([expiresAt])
+}
+
+// السجل الخام الكامل — كل رسالة وصلت (حتى المرفوضة) محفوظة بنصها: الدليل لا يُحذف
+model SmsMessage {
+  id             String    @id @default(cuid())
+  deviceId       String?
+  device         SmsDevice? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  // manual = لصق يدوي من المالك (البديل الدائم الذي لا يختفي)
+  source         String    @default("device") // device | manual
+  sender         String
+  body           String
+  // SHA-256(sender|body|receivedAt) — إزالة تكرار صارمة
+  bodyHash       String
+  receivedAt     DateTime
+  // ناتج التحليل (null = لم تُفهم كإيداع)
+  wallet         String?
+  walletLabel    String?
+  amount         Float?
+  ref            String?
+  senderNumber   String?
+  // parsed | unmatched | activated | ignored | unparsed
+  status         String    @default("unparsed")
+  parseReason    String?
+  unmatchedReason String?
+  // الدفعة المرتبطة (عند التفعيل) أو المشتبهة (عند اختلاف المبلغ)
+  paymentId      String?
+  suspectPaymentId String?
+  matchVia       String?
+  matchedAt      DateTime?
+
+  @@unique([deviceId, bodyHash])
+  @@index([status])
+  @@index([ref])
+  @@index([receivedAt])
+  @@index([paymentId])
+}
+
+// حظر IP مؤقت — من يحاول التوكن الفاسد 5 مرات خلال ساعة يُحظر يومًا
+model SmsBridgeBan {
+  ip          String   @id
+  badTokens   Int      @default(0)
+  bannedUntil DateTime @default("1970-01-01T00:00:00Z")
+  updatedAt   DateTime @updatedAt
+}
